@@ -1,0 +1,63 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Register | BriefReady Intelligence</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="auth-body">
+
+    <div class="auth-shell">
+        <div class="auth-card">
+
+            <div class="auth-brand">
+                <div class="auth-logo">BR</div>
+                <h1>BriefReady</h1>
+                <p>INTELLIGENCE WORKSPACE</p>
+            </div>
+
+            <h2>Create Developer Account</h2>
+            <p class="auth-subtitle">Register to access your workspace.</p>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% for category, message in messages %}
+                    <div class="auth-message">{{ message }}</div>
+                {% endfor %}
+            {% endwith %}
+
+            <form method="POST" action="{{ url_for('register') }}">
+
+                <label>Full Name</label>
+                <input type="text" name="name"
+                       placeholder="Enter your name" required>
+
+                <label>Email Address</label>
+                <input type="email" name="email"
+                       placeholder="Enter your email" required>
+
+                <label>Password</label>
+                <input type="password" name="password"
+                       placeholder="Minimum 8 characters" minlength="8" required>
+
+                <label>Confirm Password</label>
+                <input type="password" name="confirm_password"
+                       placeholder="Confirm your password" required>
+
+                <button type="submit" class="auth-button">
+                    Create Account
+                </button>
+
+            </form>
+
+            <div class="auth-footer">
+                Already registered?
+                <a href="{{ url_for('login') }}">Login</a>
+            </div>
+
+        </div>
+    </div>
+
+</body>
+</html>
