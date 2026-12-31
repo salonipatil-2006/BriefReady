@@ -2,14 +2,15 @@
 "use strict";
 
 // =============================================
-// BRIEFREADY INTELLIGENCE - UPDATED SCRIPT
-// Matches the supplied index.html
+// BRIEFREADY INTELLIGENCE
 // =============================================
 
 const $ = id => document.getElementById(id);
 
 let currentAnalysis = null;
 let currentRequest = "";
+let accountHistory = [];
+let historyRequest = null;
 
 // =============================================
 // SAFE HELPERS
@@ -74,16 +75,13 @@ const titles = {
     results: "Analysis Results"
 };
 
-function showPage(pageId) {
+async function showPage(pageId) {
     document.querySelectorAll(".page-section").forEach(section => {
         section.classList.remove("active");
     });
 
     document.querySelectorAll(".nav-link").forEach(link => {
-        link.classList.toggle(
-            "active",
-            link.dataset.page === pageId
-        );
+        link.classList.toggle("active", link.dataset.page === pageId);
     });
 
     const target = $(pageId);
@@ -98,8 +96,9 @@ function showPage(pageId) {
         title.textContent = titles[pageId] || "Workspace";
     }
 
+    // Load fresh history whenever History page opens.
     if (pageId === "history") {
-        renderHistory();
+        await renderHistory();
     }
 
     if (pageId === "evidence") {
@@ -122,10 +121,16 @@ function showPage(pageId) {
 
 window.showPage = showPage;
 
+// Navigation event listeners
 document.querySelectorAll(".nav-link").forEach(link => {
-    link.addEventListener("click", event => {
+    link.addEventListener("click", async event => {
         event.preventDefault();
-        showPage(link.dataset.page);
+
+        const pageId = link.dataset.page;
+
+        if (pageId) {
+            await showPage(pageId);
+        }
     });
 });
 
@@ -138,9 +143,7 @@ function getRequest(button) {
         return $("requestInputSecondary")?.value.trim() || "";
     }
 
-    const activePage = document.querySelector(
-        ".page-section.active"
-    );
+    const activePage = document.querySelector(".page-section.active");
 
     if (activePage?.id === "analysis") {
         return $("requestInputSecondary")?.value.trim() || "";
@@ -154,7 +157,6 @@ function getRequest(button) {
 // =============================================
 
 async function runAnalysis(userRequest, button) {
-
     button = button || document.activeElement;
 
     if (typeof userRequest !== "string") {
@@ -191,7 +193,6 @@ async function runAnalysis(userRequest, button) {
     }
 
     try {
-
         const response = await fetch("/analyze", {
             method: "POST",
             headers: {
@@ -203,48 +204,32 @@ async function runAnalysis(userRequest, button) {
             })
         });
 
-        const responseText = await response.text();
-
-        let data;
-
-        try {
-            data = JSON.parse(responseText);
-        } catch {
-            throw new Error(
-                "Invalid server response. Check Flask terminal."
-            );
-        }
+        const data = await response.json();
 
         if (!response.ok) {
             throw new Error(
-                data.message ||
-                data.error ||
-                `Server error: ${response.status}`
+                data.message || data.error || `Server error: ${response.status}`
             );
         }
 
         if (!data.analysis) {
-            throw new Error(
-                data.message || "Analysis was not returned."
-            );
+            throw new Error(data.message || "Analysis was not returned.");
         }
 
         currentAnalysis = data.analysis;
         currentRequest = userRequest;
 
-        // Save analysis
-        saveAnalysis(currentAnalysis, currentRequest);
+        // Reload database history after saving analysis.
+        await loadHistory();
+        updateOverview();
 
-        // Render all results
         renderResults(currentAnalysis);
 
-        // Open results page
-        showPage("results");
+        await showPage("results");
 
         showStatus("Analysis generated successfully!");
 
     } catch (error) {
-
         console.error("Analysis error:", error);
 
         showStatus(
@@ -253,7 +238,6 @@ async function runAnalysis(userRequest, button) {
         );
 
     } finally {
-
         if (button) {
             button.disabled = false;
             button.innerHTML = oldHTML;
@@ -272,7 +256,6 @@ window.runAnalysis = runAnalysis;
 // =============================================
 
 function renderResults(data) {
-
     if (!data) return;
 
     const confirmed = arr(data.confirmed_requirements);
@@ -284,7 +267,6 @@ function renderResults(data) {
     const modules = arr(data.project_modules);
     const recommendations = arr(data.recommendations);
 
-    // Project title and summary
     if ($("resultProjectName")) {
         $("resultProjectName").textContent =
             data.project_name || "Project Analysis";
@@ -297,210 +279,279 @@ function renderResults(data) {
             "No project summary available.";
     }
 
-    // Confirmed requirements
-    renderItems(
-        "confirmedRequirements",
-        confirmed,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(
-                    item.requirement || item
-                )}</strong>
+    renderItems("confirmedRequirements", confirmed, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.requirement || item)}</strong>
+            <p>Evidence: "${escapeHTML(item.evidence || "Not specified")}"</p>
+            <span class="status-tag ${
+                item.verified ? "verified-tag" : "unverified-tag"
+            }">
+                ${item.verified ? "Verified" : "Unverified"}
+            </span>
+        </div>
+    `);
 
-                <p>Evidence: "${escapeHTML(
-                    item.evidence || "Not specified"
-                )}"</p>
+    renderItems("unclearRequirements", unclear, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.item || item)}</strong>
+            <p>${escapeHTML(item.reason || "")}</p>
+            <p>Evidence: ${escapeHTML(item.evidence || "Not specified")}</p>
+        </div>
+    `);
 
-                <span class="status-tag ${
-                    item.verified ? "verified-tag" : "unverified-tag"
-                }">
-                    ${item.verified ? "Verified" : "Unverified"}
-                </span>
-            </div>
-        `
-    );
+    renderItems("missingRequirements", missing, item => `
+        <div class="result-item">
+            <i class="fa-solid fa-circle-exclamation"></i>
+            ${escapeHTML(
+                typeof item === "string"
+                    ? item
+                    : item.item || item.requirement || ""
+            )}
+        </div>
+    `);
 
-    // Unclear requirements
-    renderItems(
-        "unclearRequirements",
-        unclear,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(item.item || item)}</strong>
-                <p>${escapeHTML(item.reason || "")}</p>
-                <p>Evidence: ${escapeHTML(item.evidence || "Not specified")}</p>
-            </div>
-        `
-    );
+    renderItems("aiRecommendations", recommendations, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.recommendation || item)}</strong>
+            <p>${escapeHTML(item.reason || "")}</p>
+            <span class="status-tag">
+                ${escapeHTML(item.priority || "Medium")} Priority
+            </span>
+            <span class="status-tag">
+                ${escapeHTML(item.category || "Other")}
+            </span>
+        </div>
+    `);
 
-    // Missing requirements
-    renderItems(
-        "missingRequirements",
-        missing,
-        item => `
-            <div class="result-item">
-                <i class="fa-solid fa-circle-exclamation"></i>
-                ${escapeHTML(
-                    typeof item === "string"
-                        ? item
-                        : item.item || item.requirement || ""
-                )}
-            </div>
-        `
-    );
+    renderItems("evidenceSection", confirmed, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.requirement || item)}</strong>
+            <p>Source: "${escapeHTML(item.evidence || "Not specified")}"</p>
+            <span class="status-tag ${
+                item.verified ? "verified-tag" : "unverified-tag"
+            }">
+                ${item.verified ? "Evidence verified" : "Not verified"}
+            </span>
+        </div>
+    `);
 
-    // AI recommendations
-    renderItems(
-        "aiRecommendations",
-        recommendations,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(item.recommendation || item)}</strong>
-                <p>${escapeHTML(item.reason || "")}</p>
-                <span class="status-tag">
-                    ${escapeHTML(item.priority || "Medium")} Priority
-                </span>
-                <span class="status-tag">
-                    ${escapeHTML(item.category || "Other")}
-                </span>
-            </div>
-        `
-    );
+    renderItems("scopeRisks", risks, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.risk || item)}</strong>
+            <p>${escapeHTML(item.reason || "")}</p>
+            <p>Mitigation: ${escapeHTML(item.mitigation || "Not specified")}</p>
+            <span class="status-tag">
+                ${escapeHTML(item.severity || "Medium")} Risk
+            </span>
+        </div>
+    `);
 
-    // Evidence
-    renderItems(
-        "evidenceSection",
-        confirmed,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(item.requirement || item)}</strong>
-                <p>Source: "${escapeHTML(item.evidence || "Not specified")}"</p>
-                <span class="status-tag ${
-                    item.verified ? "verified-tag" : "unverified-tag"
-                }">
-                    ${item.verified ? "Evidence verified" : "Not verified"}
-                </span>
-            </div>
-        `
-    );
+    renderItems("deliverables", deliverables, item => `
+        <div class="result-item">
+            <i class="fa-solid fa-check"></i>
+            ${escapeHTML(item)}
+        </div>
+    `);
 
-    // Scope risks
-    renderItems(
-        "scopeRisks",
-        risks,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(item.risk || item)}</strong>
-                <p>${escapeHTML(item.reason || "")}</p>
-                <p>Mitigation: ${escapeHTML(item.mitigation || "Not specified")}</p>
-                <span class="status-tag">
-                    ${escapeHTML(item.severity || "Medium")} Risk
-                </span>
-            </div>
-        `
-    );
+    renderItems("clientQuestions", questions, (item, index) => `
+        <div class="result-item">
+            <strong>Question ${index + 1}</strong>
+            <p>${escapeHTML(item)}</p>
+        </div>
+    `);
 
-    // Deliverables
-    renderItems(
-        "deliverables",
-        deliverables,
-        item => `
-            <div class="result-item">
-                <i class="fa-solid fa-check"></i>
-                ${escapeHTML(item)}
-            </div>
-        `
-    );
+    renderItems("projectModulesList", modules, item => `
+        <div class="result-item">
+            <strong>${escapeHTML(item.module || item)}</strong>
+            <p>${escapeHTML(item.purpose || "")}</p>
+        </div>
+    `);
 
-    // Client questions
-    renderItems(
-        "clientQuestions",
-        questions,
-        (item, index) => `
-            <div class="result-item">
-                <strong>Question ${index + 1}</strong>
-                <p>${escapeHTML(item)}</p>
-            </div>
-        `
-    );
-
-    // Project modules
-    renderItems(
-        "projectModulesList",
-        modules,
-        item => `
-            <div class="result-item">
-                <strong>${escapeHTML(
-                    item.module || item
-                )}</strong>
-                <p>${escapeHTML(item.purpose || "")}</p>
-            </div>
-        `
-    );
-
-    // Final project brief
     if ($("finalProjectBrief")) {
-        $("finalProjectBrief").textContent =
-            data.project_brief || "";
+        $("finalProjectBrief").textContent = data.project_brief || "";
     }
 
-    // Refresh other pages
     renderEvidencePage();
     renderScopePage();
     renderBlueprintPage();
 }
 
 // =============================================
-// LOCAL HISTORY
+// ACCOUNT-WISE DATABASE HISTORY
 // =============================================
 
-function getHistory() {
+async function loadHistory() {
     try {
-        const history = JSON.parse(
-            localStorage.getItem("briefready_history") || "[]"
-        );
+        const response = await fetch("/api/history", {
+            method: "GET",
+            headers: {
+                "Accept": "application/json"
+            },
+            cache: "no-store"
+        });
 
-        return Array.isArray(history) ? history : [];
+        const data = await response.json();
 
-    } catch {
+        if (!response.ok || data.status !== "success") {
+            throw new Error(data.message || "Unable to load history.");
+        }
+
+        accountHistory = arr(data.history);
+
+        return accountHistory;
+
+    } catch (error) {
+        console.error("History loading error:", error);
+
+        accountHistory = [];
+
+        showStatus("Unable to load your analysis history.", true);
+
         return [];
     }
-}
-
-function saveAnalysis(data, userRequest) {
-
-    const history = getHistory();
-
-    history.unshift({
-        id: Date.now(),
-        date: new Date().toLocaleString(),
-        request: userRequest,
-        projectName: data.project_name || "Untitled Project",
-        analysis: data
-    });
-
-    localStorage.setItem(
-        "briefready_history",
-        JSON.stringify(history.slice(0, 30))
-    );
-
-    updateOverview();
 }
 
 // =============================================
 // HISTORY DISPLAY
 // =============================================
 
-function renderHistory() {
-
+async function renderHistory() {
     const container = $("historyList");
+
+    if (!container) {
+        console.error("historyList element not found");
+        return;
+    }
+
+    container.innerHTML = emptyMessage("Loading analysis history...");
+
+    // Avoid overlapping history requests.
+    if (historyRequest) {
+        await historyRequest;
+    }
+
+    historyRequest = (async () => {
+        try {
+            const response = await fetch("/api/history", {
+                method: "GET",
+                headers: {
+                    "Accept": "application/json"
+                },
+                cache: "no-store"
+            });
+
+            if (!response.ok) {
+                throw new Error("History API error: " + response.status);
+            }
+
+            const data = await response.json();
+
+            if (data.status !== "success") {
+                throw new Error(data.message || "History loading failed");
+            }
+
+            accountHistory = arr(data.history);
+
+            renderHistoryEntries(container);
+            updateOverview();
+
+        } catch (error) {
+            console.error("History rendering error:", error);
+
+            container.innerHTML = emptyMessage(
+                "Unable to display analysis history. Please refresh."
+            );
+        } finally {
+            historyRequest = null;
+        }
+    })();
+
+    await historyRequest;
+}
+
+function renderHistoryEntries(container) {
     if (!container) return;
 
-    const history = getHistory();
+    if (!accountHistory.length) {
+        container.innerHTML = emptyMessage("No saved analyses yet.");
+        return;
+    }
+
+    container.innerHTML = accountHistory.map(item => `
+        <div class="history-entry">
+            <div>
+                <strong>${escapeHTML(
+                    item.projectName || "Untitled Project"
+                )}</strong>
+                <p>${escapeHTML(item.date || "")}</p>
+            </div>
+
+            <button
+                type="button"
+                class="primary-btn"
+                data-open-analysis="${escapeHTML(item.id)}">
+                Open Analysis
+            </button>
+        </div>
+    `).join("");
+
+    container.querySelectorAll("[data-open-analysis]").forEach(button => {
+        button.addEventListener("click", () => {
+            const saved = accountHistory.find(
+                item => String(item.id) === button.dataset.openAnalysis
+            );
+
+            if (saved?.analysis) {
+                openSavedAnalysis(saved);
+            } else {
+                showStatus("Saved analysis could not be opened.", true);
+            }
+        });
+    });
+}
+
+// =============================================
+// OPEN SAVED ANALYSIS
+// =============================================
+
+function openSavedAnalysis(saved) {
+    if (!saved?.analysis) {
+        showStatus("Saved analysis could not be opened.", true);
+        return;
+    }
+
+    currentAnalysis = saved.analysis;
+    currentRequest = saved.request || "";
+
+    if ($("requestInput")) {
+        $("requestInput").value = currentRequest;
+    }
+
+    if ($("requestInputSecondary")) {
+        $("requestInputSecondary").value = currentRequest;
+    }
+
+    renderResults(currentAnalysis);
+    showPage("results");
+
+    showStatus("Saved analysis opened successfully!");
+}
+
+// =============================================
+// RECENT HISTORY
+// =============================================
+
+function renderRecentHistory() {
+    const container = $("recentHistory");
+
+    if (!container) return;
+
+    const history = accountHistory.slice(0, 3);
 
     if (!history.length) {
-        container.innerHTML =
-            emptyMessage("No saved analyses yet.");
+        container.innerHTML = emptyMessage(
+            "Your recent analyses will appear here."
+        );
         return;
     }
 
@@ -513,73 +564,8 @@ function renderHistory() {
                 <p>${escapeHTML(item.date || "")}</p>
             </div>
 
-            <button type="button"
-                class="primary-btn"
-                data-open-analysis="${escapeHTML(item.id)}">
-                Open Analysis
-            </button>
-        </div>
-    `).join("");
-
-    container.querySelectorAll("[data-open-analysis]").forEach(button => {
-
-        button.addEventListener("click", () => {
-
-            const saved = getHistory().find(
-                item => String(item.id) === button.dataset.openAnalysis
-            );
-
-            if (!saved || !saved.analysis) {
-                showStatus("Saved analysis could not be opened.", true);
-                return;
-            }
-
-            currentAnalysis = saved.analysis;
-            currentRequest = saved.request || "";
-
-            if ($("requestInput")) {
-                $("requestInput").value = currentRequest;
-            }
-
-            if ($("requestInputSecondary")) {
-                $("requestInputSecondary").value = currentRequest;
-            }
-
-            renderResults(currentAnalysis);
-
-            showPage("results");
-
-            showStatus("Saved analysis opened successfully!");
-        });
-    });
-
-    renderRecentHistory();
-}
-
-// =============================================
-// RECENT HISTORY
-// =============================================
-
-function renderRecentHistory() {
-
-    const container = $("recentHistory");
-    if (!container) return;
-
-    const history = getHistory().slice(0, 3);
-
-    if (!history.length) {
-        container.innerHTML =
-            emptyMessage("Your recent analyses will appear here.");
-        return;
-    }
-
-    container.innerHTML = history.map(item => `
-        <div class="history-entry">
-            <div>
-                <strong>${escapeHTML(item.projectName)}</strong>
-                <p>${escapeHTML(item.date || "")}</p>
-            </div>
-            <button type="button"
+            <button
+                type="button"
                 class="secondary-btn"
                 data-recent-id="${escapeHTML(item.id)}">
                 Open
@@ -589,17 +575,15 @@ function renderRecentHistory() {
 
     container.querySelectorAll("[data-recent-id]").forEach(button => {
         button.addEventListener("click", () => {
-            const saved = getHistory().find(
+            const saved = accountHistory.find(
                 item => String(item.id) === button.dataset.recentId
             );
 
-            if (!saved?.analysis) return;
-
-            currentAnalysis = saved.analysis;
-            currentRequest = saved.request || "";
-
-            renderResults(currentAnalysis);
-            showPage("results");
+            if (saved?.analysis) {
+                openSavedAnalysis(saved);
+            } else {
+                showStatus("Saved analysis could not be opened.", true);
+            }
         });
     });
 }
@@ -609,8 +593,7 @@ function renderRecentHistory() {
 // =============================================
 
 function updateOverview() {
-
-    const history = getHistory();
+    const history = accountHistory;
 
     const verified = history.reduce((total, entry) => {
         return total + arr(
@@ -654,8 +637,8 @@ function updateOverview() {
 // =============================================
 
 function renderEvidencePage() {
-
     const container = $("evidencePageContent");
+
     if (!container) return;
 
     if (!currentAnalysis) {
@@ -663,9 +646,7 @@ function renderEvidencePage() {
         return;
     }
 
-    const items = arr(
-        currentAnalysis.confirmed_requirements
-    );
+    const items = arr(currentAnalysis.confirmed_requirements);
 
     container.innerHTML = items.length
         ? items.map(item => `
@@ -687,8 +668,8 @@ function renderEvidencePage() {
 // =============================================
 
 function renderScopePage() {
-
     const container = $("scopePageContent");
+
     if (!container) return;
 
     if (!currentAnalysis) {
@@ -727,7 +708,9 @@ function renderScopePage() {
         ${missing.length ? missing.map(item => `
             <div class="result-item">
                 ${escapeHTML(
-                    typeof item === "string" ? item : item.item || item.requirement || ""
+                    typeof item === "string"
+                        ? item
+                        : item.item || item.requirement || ""
                 )}
             </div>
         `).join("") : emptyMessage("No missing requirements.")}
@@ -739,8 +722,8 @@ function renderScopePage() {
 // =============================================
 
 function renderBlueprintPage() {
-
     const container = $("blueprintContent");
+
     if (!container) return;
 
     if (!currentAnalysis) {
@@ -774,7 +757,6 @@ function renderBlueprintPage() {
 // =============================================
 
 async function copyBrief() {
-
     const brief = $("finalProjectBrief")?.innerText ||
         currentAnalysis?.project_brief || "";
 
@@ -784,13 +766,9 @@ async function copyBrief() {
     }
 
     try {
-
         await navigator.clipboard.writeText(brief);
-
         showStatus("Project brief copied successfully!");
-
     } catch (error) {
-
         console.error(error);
         showStatus("Copy failed. Please try again.", true);
     }
@@ -803,7 +781,6 @@ window.copyBrief = copyBrief;
 // =============================================
 
 function downloadPDF() {
-
     if (!currentAnalysis) {
         showStatus("Please generate an analysis first.", true);
         return;
@@ -815,7 +792,6 @@ function downloadPDF() {
     }
 
     try {
-
         const { jsPDF } = window.jspdf;
         const doc = new jsPDF("p", "mm", "a4");
 
@@ -834,7 +810,6 @@ function downloadPDF() {
         }
 
         function heading(title) {
-
             checkPage(16);
             y += 5;
 
@@ -852,24 +827,24 @@ function downloadPDF() {
         }
 
         function paragraph(value) {
-
             if (value === null || value === undefined) return;
 
-            let text = typeof value === "object"
+            const content = typeof value === "object"
                 ? value.requirement ||
                   value.item ||
                   value.risk ||
                   value.recommendation ||
+                  value.module ||
                   JSON.stringify(value)
                 : String(value);
 
-            if (!text.trim()) return;
+            if (!content.trim()) return;
 
             doc.setFont("helvetica", "normal");
             doc.setFontSize(9.5);
             doc.setTextColor(55, 65, 81);
 
-            const lines = doc.splitTextToSize(text, width);
+            const lines = doc.splitTextToSize(content, width);
 
             lines.forEach(line => {
                 checkPage(6);
@@ -881,7 +856,6 @@ function downloadPDF() {
         }
 
         function list(items) {
-
             items = arr(items);
 
             if (!items.length) {
@@ -890,8 +864,7 @@ function downloadPDF() {
             }
 
             items.forEach((item, index) => {
-
-                const text = typeof item === "object" && item !== null
+                const content = typeof item === "object" && item !== null
                     ? item.requirement ||
                       item.item ||
                       item.risk ||
@@ -900,7 +873,7 @@ function downloadPDF() {
                       JSON.stringify(item)
                     : String(item);
 
-                paragraph(`${index + 1}. ${text}`);
+                paragraph(`${index + 1}. ${content}`);
 
                 if (item && typeof item === "object") {
                     if (item.evidence) {
@@ -920,7 +893,6 @@ function downloadPDF() {
 
         const a = currentAnalysis;
 
-        // Header
         doc.setFillColor(16, 24, 43);
         doc.rect(0, 0, pageWidth, 43, "F");
 
@@ -974,11 +946,9 @@ function downloadPDF() {
         heading("09. PROJECT MODULES");
         list(a.project_modules);
 
-        // Footer
         const totalPages = doc.internal.getNumberOfPages();
 
         for (let page = 1; page <= totalPages; page++) {
-
             doc.setPage(page);
 
             doc.setDrawColor(225, 230, 240);
@@ -1007,7 +977,6 @@ function downloadPDF() {
         showStatus("PDF downloaded successfully!");
 
     } catch (error) {
-
         console.error("PDF error:", error);
 
         showStatus(
@@ -1023,7 +992,16 @@ window.downloadPDF = downloadPDF;
 // INITIALIZATION
 // =============================================
 
-updateOverview();
-renderHistory();
+async function initializeBriefReady() {
+    await loadHistory();
+    updateOverview();
+
+    // If the page is already showing history, render it.
+    if ($("history")?.classList.contains("active")) {
+        renderHistory();
+    }
+}
+
+initializeBriefReady();
 
 console.log("BriefReady Intelligence initialized successfully.");

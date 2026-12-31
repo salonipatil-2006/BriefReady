@@ -353,7 +353,56 @@ def health():
         "message": "BriefReady Intelligence backend is running.",
         "model": MODEL_NAME
     })
+# ==================================================
+# 8A. USER-SPECIFIC ANALYSIS HISTORY
+# ==================================================
 
+@app.route("/api/history", methods=["GET"])
+@login_required
+def get_analysis_history():
+
+    conn = get_db()
+
+    try:
+        rows = conn.execute("""
+            SELECT
+                id,
+                project_name,
+                user_request,
+                analysis_json,
+                created_at
+            FROM analyses
+            WHERE user_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 30
+        """, (session["user_id"],)).fetchall()
+
+        history = []
+
+        for row in rows:
+            history.append({
+                "id": row["id"],
+                "date": row["created_at"],
+                "request": row["user_request"],
+                "projectName": row["project_name"],
+                "analysis": json.loads(row["analysis_json"])
+            })
+
+        return jsonify({
+            "status": "success",
+            "history": history
+        }), 200
+
+    except Exception:
+        logging.exception("Could not load user analysis history.")
+
+        return jsonify({
+            "status": "error",
+            "message": "Could not load analysis history."
+        }), 500
+
+    finally:
+        conn.close()
 
 # ==================================================
 # 9. HELPER FUNCTIONS
