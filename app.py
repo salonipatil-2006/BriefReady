@@ -44,25 +44,33 @@ logging.basicConfig(
 app.secret_key = os.getenv("FLASK_SECRET_KEY")
 
 if not app.secret_key:
-    raise ValueError("FLASK_SECRET_KEY missing in .env")
+    raise ValueError("FLASK_SECRET_KEY missing in environment.")
 
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=False
+    SESSION_COOKIE_SECURE=(
+        os.getenv("SESSION_COOKIE_SECURE", "false").lower() == "true"
+    )
 )
 
 API_KEY = os.getenv("ADAPTION_API_KEY")
 
 if not API_KEY:
-    raise ValueError("ADAPTION_API_KEY missing in .env")
+    raise ValueError("ADAPTION_API_KEY missing in environment.")
 
 MODEL_NAME = os.getenv(
     "ADAPTION_MODEL",
     "qwen3.5-397b"
 )
 
-client = Adaption(api_key=API_KEY)
+# Single controlled API request.
+# SDK automatic retries are disabled to avoid long compounded retries.
+client = Adaption(
+    api_key=API_KEY,
+    timeout=150.0,
+    max_retries=0
+)
 
 MAX_REQUEST_LENGTH = 10000
 
@@ -80,9 +88,15 @@ os.makedirs(app.instance_path, exist_ok=True)
 
 def get_db():
 
-    conn = sqlite3.connect(DATABASE)
+    conn = sqlite3.connect(
+        DATABASE,
+        timeout=30
+    )
+
     conn.row_factory = sqlite3.Row
+
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")
 
     return conn
 
@@ -91,32 +105,37 @@ def init_db():
 
     conn = get_db()
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    try:
 
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS analyses (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            project_name TEXT NOT NULL,
-            user_request TEXT NOT NULL,
-            analysis_json TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (user_id)
-                REFERENCES users(id)
-                ON DELETE CASCADE
-        )
-    """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
 
-    conn.commit()
-    conn.close()
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                project_name TEXT NOT NULL,
+                user_request TEXT NOT NULL,
+                analysis_json TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        conn.commit()
+
+    finally:
+        conn.close()
 
 
 init_db()
@@ -134,6 +153,7 @@ def login_required(function):
         if "user_id" not in session:
 
             if request.path.startswith("/api/") or request.path == "/analyze":
+
                 return jsonify({
                     "status": "error",
                     "message": "Please log in to continue."
@@ -204,7 +224,11 @@ def register():
                     password_hash
                 )
                 VALUES (?, ?, ?)
-            """, (name, email, password_hash))
+            """, (
+                name,
+                email,
+                password_hash
+            ))
 
             conn.commit()
 
@@ -250,13 +274,16 @@ def login():
 
         conn = get_db()
 
-        user = conn.execute("""
-            SELECT id, name, email, password_hash
-            FROM users
-            WHERE email = ?
-        """, (email,)).fetchone()
+        try:
 
-        conn.close()
+            user = conn.execute("""
+                SELECT id, name, email, password_hash
+                FROM users
+                WHERE email = ?
+            """, (email,)).fetchone()
+
+        finally:
+            conn.close()
 
         if user and check_password_hash(
             user["password_hash"],
@@ -269,7 +296,10 @@ def login():
             session["user_name"] = user["name"]
             session["user_email"] = user["email"]
 
-            logging.info("Developer logged in: %s", email)
+            logging.info(
+                "Developer logged in: %s",
+                email
+            )
 
             return redirect(url_for("home"))
 
@@ -288,7 +318,10 @@ def logout():
 
     session.clear()
 
-    flash("You have been logged out successfully.", "success")
+    flash(
+        "You have been logged out successfully.",
+        "success"
+    )
 
     return redirect(url_for("login"))
 
@@ -356,6 +389,7 @@ def clean_list(value):
         key = normalize_text(item)
 
         if key not in seen:
+
             seen.add(key)
             cleaned.append(item)
 
@@ -385,7 +419,11 @@ def is_placeholder_input(text):
     ]
 
     return any(
-        re.fullmatch(pattern, text.strip(), re.IGNORECASE)
+        re.fullmatch(
+            pattern,
+            text.strip(),
+            re.IGNORECASE
+        )
         for pattern in patterns
     )
 
@@ -393,6 +431,7 @@ def is_placeholder_input(text):
 def verify_evidence(requirements, original_request):
 
     verified = []
+
     normalized_request = normalize_text(original_request)
 
     for item in requirements:
@@ -484,9 +523,20 @@ def clean_recommendations(value):
 
         cleaned.append({
             "recommendation": recommendation,
-            "reason": str(item.get("reason", "")).strip(),
-            "priority": allowed_priorities.get(priority, "Medium"),
-            "category": allowed_categories.get(category, "Other")
+
+            "reason": str(
+                item.get("reason", "")
+            ).strip(),
+
+            "priority": allowed_priorities.get(
+                priority,
+                "Medium"
+            ),
+
+            "category": allowed_categories.get(
+                category,
+                "Other"
+            )
         })
 
     return cleaned
@@ -507,7 +557,11 @@ def clean_unclear_requirements(value):
 
         cleaned.append({
             "item": requirement,
-            "reason": str(item.get("reason", "")).strip(),
+
+            "reason": str(
+                item.get("reason", "")
+            ).strip(),
+
             "evidence": str(
                 item.get("evidence", "Not specified")
             ).strip()
@@ -528,7 +582,9 @@ def clean_scope_risks(value):
 
     for item in clean_objects(value):
 
-        risk = str(item.get("risk", "")).strip()
+        risk = str(
+            item.get("risk", "")
+        ).strip()
 
         if not risk:
             continue
@@ -539,11 +595,19 @@ def clean_scope_risks(value):
 
         cleaned.append({
             "risk": risk,
+
             "severity": allowed_severity.get(
-                severity, "Medium"
+                severity,
+                "Medium"
             ),
-            "reason": str(item.get("reason", "")).strip(),
-            "mitigation": str(item.get("mitigation", "")).strip()
+
+            "reason": str(
+                item.get("reason", "")
+            ).strip(),
+
+            "mitigation": str(
+                item.get("mitigation", "")
+            ).strip()
         })
 
     return cleaned
@@ -560,12 +624,14 @@ def extract_json(text):
         flags=re.IGNORECASE
     ).strip()
 
-    # Handle any extra text surrounding the JSON object
     start = text.find("{")
     end = text.rfind("}")
 
     if start == -1 or end == -1 or end < start:
-        raise ValueError("No JSON object found in AI response.")
+
+        raise ValueError(
+            "No JSON object found in AI response."
+        )
 
     return json.loads(text[start:end + 1])
 
@@ -585,6 +651,10 @@ def analyze():
         user_request = str(
             data.get("request", "")
         ).strip()
+
+        # ------------------------------------------
+        # INPUT VALIDATION
+        # ------------------------------------------
 
         if not user_request:
 
@@ -614,6 +684,10 @@ def analyze():
                 "message": "Please enter actual project requirements."
             }), 400
 
+        # ------------------------------------------
+        # AI PROMPT
+        # ------------------------------------------
+
         prompt = f"""
 You are BriefReady Intelligence, an expert software
 requirements analyst.
@@ -621,15 +695,18 @@ requirements analyst.
 Analyze the client's project request for a development team.
 
 STRICT RULES:
+
 - Confirmed requirements must be explicitly stated by the client.
 - Evidence must be copied exactly from the client's request.
 - Never invent confirmed requirements.
 - Missing information must be separate from confirmed information.
 - AI suggestions must appear only in recommendations.
 - Do not claim that the client selected a technology unless stated.
+- Do not invent budget, deadline, payment methods or integrations.
 - Return valid JSON only, without Markdown.
 
 CLIENT REQUEST:
+
 {user_request}
 
 Return this JSON structure:
@@ -694,94 +771,155 @@ Return this JSON structure:
             session["user_id"]
         )
 
-        # API request with retry
-        response = None
-        last_error = None
+        # ------------------------------------------
+        # ADAPTION API REQUEST
+        # ------------------------------------------
 
-        for attempt in range(3):
+        api_start_time = time.monotonic()
 
-            try:
+        logging.info(
+            "Sending request to Adaption API. Model: %s",
+            MODEL_NAME
+        )
 
-                response = client.responses.create(
-                    model=MODEL_NAME,
-                    input=prompt
-                )
+        try:
 
-                break
-
-            except Exception as api_error:
-
-                last_error = api_error
-
-                logging.warning(
-                    "Adaption API attempt %s failed: %s",
-                    attempt + 1,
-                    str(api_error)
-                )
-
-                if attempt < 2:
-                    time.sleep([2, 5][attempt])
-
-        if response is None:
-            raise RuntimeError(
-                f"Adaption API failed after retries: {last_error}"
+            response = client.responses.create(
+                model=MODEL_NAME,
+                input=prompt
             )
+
+            elapsed_time = round(
+                time.monotonic() - api_start_time,
+                2
+            )
+
+            logging.info(
+                "Adaption API response received in %s seconds.",
+                elapsed_time
+            )
+
+        except Exception as api_error:
+
+            elapsed_time = round(
+                time.monotonic() - api_start_time,
+                2
+            )
+
+            logging.exception(
+                "Adaption API request failed after %s seconds.",
+                elapsed_time
+            )
+
+            return jsonify({
+                "status": "error",
+                "message": (
+                    "AI service is temporarily unavailable. "
+                    "Please try again."
+                )
+            }), 503
+
+        # ------------------------------------------
+        # PROCESS AI RESPONSE
+        # ------------------------------------------
 
         raw_output = response.output_text
 
         if not raw_output:
-            raise ValueError("AI returned an empty response.")
+
+            raise ValueError(
+                "AI returned an empty response."
+            )
 
         result = extract_json(raw_output)
 
         if not isinstance(result, dict):
-            raise ValueError("AI response is not a JSON object.")
 
-        # Normalize response fields
+            raise ValueError(
+                "AI response is not a JSON object."
+            )
+
+        # ------------------------------------------
+        # NORMALIZE RESPONSE FIELDS
+        # ------------------------------------------
+
         result["project_name"] = str(
-            result.get("project_name", "Untitled Project")
+            result.get(
+                "project_name",
+                "Untitled Project"
+            )
         ).strip() or "Untitled Project"
 
         result["project_brief"] = str(
-            result.get("project_brief", "")
+            result.get(
+                "project_brief",
+                ""
+            )
         ).strip()
 
         result["confirmed_requirements"] = verify_evidence(
             clean_objects(
-                result.get("confirmed_requirements", [])
+                result.get(
+                    "confirmed_requirements",
+                    []
+                )
             ),
             user_request
         )
 
         result["unclear_requirements"] = clean_unclear_requirements(
-            result.get("unclear_requirements", [])
+            result.get(
+                "unclear_requirements",
+                []
+            )
         )
 
         result["missing_requirements"] = clean_list(
-            result.get("missing_requirements", [])
+            result.get(
+                "missing_requirements",
+                []
+            )
         )
 
         result["deliverables"] = clean_list(
-            result.get("deliverables", [])
+            result.get(
+                "deliverables",
+                []
+            )
         )
 
         result["client_questions"] = clean_list(
-            result.get("client_questions", [])
+            result.get(
+                "client_questions",
+                []
+            )
         )
 
         result["scope_risks"] = clean_scope_risks(
-            result.get("scope_risks", [])
+            result.get(
+                "scope_risks",
+                []
+            )
         )
 
         result["project_modules"] = clean_list(
-            result.get("project_modules", [])
+            result.get(
+                "project_modules",
+                []
+            )
         )
 
         result["recommendations"] = clean_recommendations(
-            result.get("recommendations", [])
+            result.get(
+                "recommendations",
+                []
+            )
         )
 
-        # Save analysis
+        # ------------------------------------------
+        # SAVE ANALYSIS IN DATABASE
+        # ------------------------------------------
+
         conn = get_db()
 
         try:
@@ -798,7 +936,10 @@ Return this JSON structure:
                 session["user_id"],
                 result["project_name"],
                 user_request,
-                json.dumps(result, ensure_ascii=False)
+                json.dumps(
+                    result,
+                    ensure_ascii=False
+                )
             ))
 
             conn.commit()
@@ -806,7 +947,14 @@ Return this JSON structure:
         finally:
             conn.close()
 
-        logging.info("Analysis completed successfully.")
+        logging.info(
+            "Analysis completed successfully for user ID: %s",
+            session["user_id"]
+        )
+
+        # ------------------------------------------
+        # SUCCESS RESPONSE
+        # ------------------------------------------
 
         return jsonify({
             "status": "success",
@@ -815,20 +963,30 @@ Return this JSON structure:
 
     except json.JSONDecodeError:
 
-        logging.exception("Invalid JSON from AI.")
+        logging.exception(
+            "Invalid JSON received from AI."
+        )
 
         return jsonify({
             "status": "error",
-            "message": "AI returned an invalid response. Please try again."
+            "message": (
+                "AI returned an invalid response. "
+                "Please try again."
+            )
         }), 502
 
     except Exception:
 
-        logging.exception("Analysis failed.")
+        logging.exception(
+            "Analysis processing failed."
+        )
 
         return jsonify({
             "status": "error",
-            "message": "Analysis failed. Check Flask terminal for details."
+            "message": (
+                "Analysis failed while processing the response. "
+                "Please try again."
+            )
         }), 500
 
 
